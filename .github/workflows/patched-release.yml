@@ -72,6 +72,15 @@ jobs:
     env:
       TAG: ${{ needs.check.outputs.tag }}
     steps:
+      - name: Check the signing secrets are set
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          # Fail now rather than after a 20-minute build
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::Secret RELEASE_KEYSTORE_B64 is empty"; exit 1; }
+          [ -n "$KS_PASS" ] || { echo "::error::Secret RELEASE_KEYSTORE_PASSWORD is empty"; exit 1; }
+
       - name: Check out this branch (patches, workflow)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,7 +146,7 @@ jobs:
           "$apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "$out" "$in"
           rm -f "$RUNNER_TEMP/release.jks"
-          "$apksigner" verify --print-certs "$out" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+          "$apksigner" verify --print-certs "$out" | grep -E 'certificate (DN|SHA-256)'
 
       - name: Publish release
         env:
