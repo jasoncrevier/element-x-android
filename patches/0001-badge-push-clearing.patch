@@ -1,0 +1,512 @@
+From 56a8c882f10190924b1449b042615a2f35f4f19c Mon Sep 17 00:00:00 2001
+From: Jason Crevier <jason@jasoncrevier.com>
+Date: Mon, 30 Nov 2026 15:00:05 -0500
+Subject: [PATCH] Clear notifications of rooms read elsewhere on badge-only
+ pushes
+
+---
+ .../push/ClearReadNotificationsOnBadgePush.kt |  21 ++++
+ ...efaultClearReadNotificationsOnBadgePush.kt | 117 ++++++++++++++++++
+ .../push/impl/push/DefaultPushHandler.kt      |  12 ++
+ .../push/impl/push/DefaultPushHandlerTest.kt  |  25 ++++
+ .../push/test/test/FakePushHandler.kt         |   6 +
+ .../libraries/pushproviders/api/PushData.kt   |  12 ++
+ .../pushproviders/api/PushHandler.kt          |  12 ++
+ .../firebase/FirebasePushParser.kt            |   8 ++
+ .../VectorFirebaseMessagingService.kt         |  12 +-
+ .../unifiedpush/PushDataUnifiedPush.kt        |  17 +++
+ .../unifiedpush/UnifiedPushParser.kt          |   5 +
+ .../VectorUnifiedPushMessagingReceiver.kt     |  19 ++-
+ .../unifiedpush/UnifiedPushParserTest.kt      |  19 +++
+ 13 files changed, 279 insertions(+), 6 deletions(-)
+ create mode 100644 libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/ClearReadNotificationsOnBadgePush.kt
+ create mode 100644 libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultClearReadNotificationsOnBadgePush.kt
+
+diff --git a/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/ClearReadNotificationsOnBadgePush.kt b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/ClearReadNotificationsOnBadgePush.kt
+new file mode 100644
+index 000000000..fe71f54c7
+--- /dev/null
++++ b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/ClearReadNotificationsOnBadgePush.kt
+@@ -0,0 +1,21 @@
++/*
++ * Copyright (c) 2026 Element Creations Ltd.
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial.
++ * Please see LICENSE files in the repository root for full details.
++ */
++
++package io.element.android.libraries.push.impl.push
++
++import io.element.android.libraries.matrix.api.core.SessionId
++
++/**
++ * Removes the notifications of rooms which were read on another device, when a badge-only push is received.
++ */
++fun interface ClearReadNotificationsOnBadgePush {
++    /**
++     * @param sessionId the session the badge push is for.
++     * @param unread the unread count sent by the homeserver, if any.
++     */
++    suspend operator fun invoke(sessionId: SessionId, unread: Int?)
++}
+diff --git a/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultClearReadNotificationsOnBadgePush.kt b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultClearReadNotificationsOnBadgePush.kt
+new file mode 100644
+index 000000000..9ecc47eec
+--- /dev/null
++++ b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultClearReadNotificationsOnBadgePush.kt
+@@ -0,0 +1,117 @@
++/*
++ * Copyright (c) 2026 Element Creations Ltd.
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial.
++ * Please see LICENSE files in the repository root for full details.
++ */
++
++package io.element.android.libraries.push.impl.push
++
++import dev.zacsweers.metro.AppScope
++import dev.zacsweers.metro.ContributesBinding
++import dev.zacsweers.metro.SingleIn
++import io.element.android.libraries.core.coroutine.CoroutineDispatchers
++import io.element.android.libraries.matrix.api.MatrixClientProvider
++import io.element.android.libraries.matrix.api.core.RoomId
++import io.element.android.libraries.matrix.api.core.SessionId
++import io.element.android.libraries.matrix.api.room.RoomInfo
++import io.element.android.libraries.push.api.notifications.NotificationCleaner
++import io.element.android.libraries.push.impl.notifications.ActiveNotificationsProvider
++import io.element.android.libraries.push.impl.notifications.factories.NotificationCreator
++import io.element.android.services.appnavstate.api.AppForegroundStateService
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
++import timber.log.Timber
++import kotlin.jvm.optionals.getOrNull
++import kotlin.time.Duration.Companion.seconds
++
++private val BADGE_SYNC_TIMEOUT = 10.seconds
++
++/**
++ * Removes the notifications of rooms which were read on another device, when a badge-only push is received.
++ *
++ * The homeserver sends such a push when a read receipt changes the badge count. It says nothing about which room was read,
++ * so the app syncs the rooms it currently shows a notification for, then lets
++ * [NotificationCleaner.clearReadRoomsNotifications] remove the ones which are now read.
++ *
++ * To keep the battery cost low, nothing is synced when no notification is displayed, which is the common case,
++ * and only one such sync runs at a time.
++ */
++@SingleIn(AppScope::class)
++@ContributesBinding(AppScope::class)
++class DefaultClearReadNotificationsOnBadgePush(
++    private val matrixClientProvider: MatrixClientProvider,
++    private val activeNotificationsProvider: ActiveNotificationsProvider,
++    private val notificationCleaner: NotificationCleaner,
++    private val appForegroundStateService: AppForegroundStateService,
++    private val dispatchers: CoroutineDispatchers,
++) : ClearReadNotificationsOnBadgePush {
++    private val syncMutex = Mutex()
++
++    override suspend operator fun invoke(sessionId: SessionId, unread: Int?) = withContext(dispatchers.io) {
++        val notifiedRoomIds = activeNotificationsProvider.getNotificationsForSession(sessionId)
++            .mapNotNull { it.tag?.let(NotificationCreator::getMessageNotificationRoomId) }
++            .toSet()
++        if (notifiedRoomIds.isEmpty()) {
++            Timber.d("Badge push: no message notification displayed for $sessionId, nothing to do")
++            return@withContext
++        }
++
++        if (unread == 0) {
++            // Nothing is unread anymore for this account: no need to sync to know which rooms were read.
++            Timber.d("Badge push: unread count is 0, clearing all message notifications for $sessionId")
++            notificationCleaner.clearAllMessagesEvents(sessionId)
++            return@withContext
++        }
++
++        if (appForegroundStateService.isInForeground.value) {
++            // The sync service is already running, and LoggedInEventProcessor clears read rooms on every unread count change.
++            return@withContext
++        }
++
++        // Badge pushes come in bursts (one per pusher, and Synapse also sends one per receipt): one sync is enough.
++        if (!syncMutex.tryLock()) {
++            Timber.d("Badge push: a sync is already running, skipping")
++            return@withContext
++        }
++        try {
++            // Keeps the sync service running while the app is in background, like the opportunistic sync done for message pushes.
++            appForegroundStateService.updateIsSyncingNotificationEvent(true)
++            syncNotifiedRooms(sessionId, notifiedRoomIds)
++        } finally {
++            appForegroundStateService.updateIsSyncingNotificationEvent(false)
++            syncMutex.unlock()
++        }
++    }
++
++    /**
++     * @return true if at least one of the notified rooms became read during the sync.
++     */
++    private suspend fun syncNotifiedRooms(sessionId: SessionId, notifiedRoomIds: Set<RoomId>): Boolean {
++        val client = matrixClientProvider.getOrRestore(sessionId).getOrNull() ?: return false
++        // Tracking the rooms is enough: the OpportunisticSyncTracker flag keeps the sync service running meanwhile.
++        client.roomListService.subscribeToVisibleRooms(notifiedRoomIds.toList())
++
++        val readRoomsFlow = combine(notifiedRoomIds.map { roomId -> client.getRoomInfoFlow(roomId) }) { roomInfos ->
++            notifiedRoomIds.zip(roomInfos.toList())
++                .filter { (_, roomInfo) -> roomInfo.getOrNull()?.isRead() ?: true }
++                .map { (roomId, _) -> roomId }
++                .toSet()
++        }
++        val initiallyReadRooms = readRoomsFlow.first()
++        // Stop as soon as one more room is read, or give up after the timeout (for instance if the read room had no notification).
++        val newlyReadRooms = withTimeoutOrNull(BADGE_SYNC_TIMEOUT) {
++            readRoomsFlow.first { it != initiallyReadRooms } - initiallyReadRooms
++        }
++        Timber.d("Badge push: rooms read since the last sync: ${newlyReadRooms ?: "none before timeout"}")
++
++        // Clear whatever is read now, even after a timeout: rooms read before this push may still have a notification.
++        notificationCleaner.clearReadRoomsNotifications(sessionId)
++        return !newlyReadRooms.isNullOrEmpty()
++    }
++
++    private fun RoomInfo.isRead() = numUnreadNotifications == 0L && numUnreadMessages == 0L && numUnreadMentions == 0L
++}
+diff --git a/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandler.kt b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandler.kt
+index 0b1312010..bd353456f 100644
+--- a/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandler.kt
++++ b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandler.kt
+@@ -23,6 +23,7 @@ import io.element.android.libraries.push.impl.notifications.NotificationResultPr
+ import io.element.android.libraries.push.impl.test.DefaultTestPush
+ import io.element.android.libraries.push.impl.troubleshoot.DiagnosticPushHandler
+ import io.element.android.libraries.push.impl.workmanager.SyncPendingNotificationsRequestBuilder
++import io.element.android.libraries.pushproviders.api.BadgePushData
+ import io.element.android.libraries.pushproviders.api.PushData
+ import io.element.android.libraries.pushproviders.api.PushHandler
+ import io.element.android.libraries.pushstore.api.UserPushStoreFactory
+@@ -55,6 +56,7 @@ class DefaultPushHandler(
+     private val systemClock: SystemClock,
+     private val workManagerScheduler: WorkManagerScheduler,
+     private val syncPendingNotificationsRequestFactory: SyncPendingNotificationsRequestBuilder.Factory,
++    private val clearReadNotificationsOnBadgePush: ClearReadNotificationsOnBadgePush,
+     resultProcessor: NotificationResultProcessor,
+     private val dispatchers: CoroutineDispatchers,
+ ) : PushHandler {
+@@ -99,6 +101,16 @@ class DefaultPushHandler(
+         pushHistoryService.onInvalidPushReceived(providerInfo, data)
+     }
+ 
++    override suspend fun handleBadge(badgePushData: BadgePushData, providerInfo: String) = withContext(dispatchers.computation) {
++        incrementPushDataStore.incrementPushCounter()
++        val sessionId = pushClientSecret.getUserIdFromSecret(badgePushData.clientSecret)
++        if (sessionId == null) {
++            Timber.tag(loggerTag.value).w("Badge push: unable to get userId from client secret ($providerInfo)")
++            return@withContext
++        }
++        clearReadNotificationsOnBadgePush(sessionId, badgePushData.unread)
++    }
++
+     /**
+      * Internal receive method.
+      *
+diff --git a/libraries/push/impl/src/test/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandlerTest.kt b/libraries/push/impl/src/test/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandlerTest.kt
+index 68fc55909..c891a50bc 100644
+--- a/libraries/push/impl/src/test/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandlerTest.kt
++++ b/libraries/push/impl/src/test/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandlerTest.kt
+@@ -29,6 +29,7 @@ import io.element.android.libraries.push.impl.test.DefaultTestPush
+ import io.element.android.libraries.push.impl.troubleshoot.DiagnosticPushHandler
+ import io.element.android.libraries.push.impl.workmanager.FakeSyncPendingNotificationsRequestBuilder
+ import io.element.android.libraries.push.impl.workmanager.SyncPendingNotificationsRequestBuilder
++import io.element.android.libraries.pushproviders.api.BadgePushData
+ import io.element.android.libraries.pushproviders.api.PushData
+ import io.element.android.libraries.pushstore.api.clientsecret.PushClientSecret
+ import io.element.android.libraries.pushstore.test.userpushstore.FakeUserPushStore
+@@ -214,6 +215,28 @@ class DefaultPushHandlerTest {
+             .isCalledOnce()
+     }
+ 
++    @Test
++    fun `when a badge push is received, read notifications are cleared for its session`() = runTest {
++        val clearResult = lambdaRecorder<SessionId, Int?, Unit> { _, _ -> }
++        val defaultPushHandler = createDefaultPushHandler(
++            incrementPushCounterResult = {},
++            pushClientSecret = FakePushClientSecret(getUserIdFromSecretResult = { A_USER_ID }),
++            clearReadNotificationsOnBadgePush = { sessionId, unread -> clearResult(sessionId, unread) },
++        )
++        defaultPushHandler.handleBadge(BadgePushData(unread = 2, clientSecret = A_SECRET), A_PUSHER_INFO)
++        clearResult.assertions().isCalledOnce().with(value(A_USER_ID), value(2))
++    }
++
++    @Test
++    fun `when a badge push has an unknown client secret, nothing is cleared`() = runTest {
++        val defaultPushHandler = createDefaultPushHandler(
++            incrementPushCounterResult = {},
++            pushClientSecret = FakePushClientSecret(getUserIdFromSecretResult = { null }),
++        )
++        // The default ClearReadNotificationsOnBadgePush fails the test if called.
++        defaultPushHandler.handleBadge(BadgePushData(unread = 0, clientSecret = A_SECRET), A_PUSHER_INFO)
++    }
++
+     private fun TestScope.createDefaultPushHandler(
+         incrementPushCounterResult: () -> Unit = { lambdaError() },
+         userPushStore: FakeUserPushStore = FakeUserPushStore(),
+@@ -229,6 +252,7 @@ class DefaultPushHandlerTest {
+             start = {},
+             stop = {},
+         ),
++        clearReadNotificationsOnBadgePush: ClearReadNotificationsOnBadgePush = ClearReadNotificationsOnBadgePush { _, _ -> lambdaError() },
+         dispatchers: CoroutineDispatchers = testCoroutineDispatchers(),
+     ): DefaultPushHandler {
+         return DefaultPushHandler(
+@@ -250,6 +274,7 @@ class DefaultPushHandlerTest {
+             syncPendingNotificationsRequestFactory = SyncPendingNotificationsRequestBuilder.Factory {
+                 FakeSyncPendingNotificationsRequestBuilder()
+             },
++            clearReadNotificationsOnBadgePush = clearReadNotificationsOnBadgePush,
+             dispatchers = dispatchers,
+         )
+     }
+diff --git a/libraries/push/test/src/main/kotlin/io/element/android/libraries/push/test/test/FakePushHandler.kt b/libraries/push/test/src/main/kotlin/io/element/android/libraries/push/test/test/FakePushHandler.kt
+index 27f1af5ba..031f8dbf8 100644
+--- a/libraries/push/test/src/main/kotlin/io/element/android/libraries/push/test/test/FakePushHandler.kt
++++ b/libraries/push/test/src/main/kotlin/io/element/android/libraries/push/test/test/FakePushHandler.kt
+@@ -8,6 +8,7 @@
+ 
+ package io.element.android.libraries.push.test.test
+ 
++import io.element.android.libraries.pushproviders.api.BadgePushData
+ import io.element.android.libraries.pushproviders.api.PushData
+ import io.element.android.libraries.pushproviders.api.PushHandler
+ import io.element.android.tests.testutils.lambda.lambdaError
+@@ -15,6 +16,7 @@ import io.element.android.tests.testutils.lambda.lambdaError
+ class FakePushHandler(
+     private val handleResult: (PushData, String) -> Boolean = { _, _ -> lambdaError() },
+     private val handleInvalidResult: (String, String) -> Unit = { _, _ -> lambdaError() },
++    private val handleBadgeResult: (BadgePushData, String) -> Unit = { _, _ -> lambdaError() },
+ ) : PushHandler {
+     override suspend fun handle(pushData: PushData, providerInfo: String): Boolean {
+         return handleResult(pushData, providerInfo)
+@@ -23,4 +25,8 @@ class FakePushHandler(
+     override suspend fun handleInvalid(providerInfo: String, data: String) {
+         handleInvalidResult(providerInfo, data)
+     }
++
++    override suspend fun handleBadge(badgePushData: BadgePushData, providerInfo: String) {
++        handleBadgeResult(badgePushData, providerInfo)
++    }
+ }
+diff --git a/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushData.kt b/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushData.kt
+index b8fb5378b..a86327d10 100644
+--- a/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushData.kt
++++ b/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushData.kt
+@@ -25,3 +25,15 @@ data class PushData(
+     val unread: Int?,
+     val clientSecret: String,
+ )
++
++/**
++ * A push without event, sent by the homeserver when only the badge count changed,
++ * for instance after the user read a room on another device.
++ *
++ * @property unread Number of unread rooms (or messages) for the account, if the homeserver sent it.
++ * @property clientSecret data used when the pusher was configured, to be able to determine the session.
++ */
++data class BadgePushData(
++    val unread: Int?,
++    val clientSecret: String,
++)
+diff --git a/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushHandler.kt b/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushHandler.kt
+index 1e5357571..cd0df081d 100644
+--- a/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushHandler.kt
++++ b/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushHandler.kt
+@@ -34,4 +34,16 @@ interface PushHandler {
+         providerInfo: String,
+         data: String,
+     )
++
++    /**
++     * Handle a push which only carries the badge count (no event), for instance sent after a read receipt from another device.
++     * Used to remove the notifications of the rooms which are now read.
++     *
++     * @param badgePushData the counts and the client secret of the push.
++     * @param providerInfo an identifier of the provider that sent the push, for logging and debugging purposes.
++     */
++    suspend fun handleBadge(
++        badgePushData: BadgePushData,
++        providerInfo: String,
++    )
+ }
+diff --git a/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/FirebasePushParser.kt b/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/FirebasePushParser.kt
+index a5b9bbcd2..5636239e8 100644
+--- a/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/FirebasePushParser.kt
++++ b/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/FirebasePushParser.kt
+@@ -9,6 +9,7 @@
+ package io.element.android.libraries.pushproviders.firebase
+ 
+ import dev.zacsweers.metro.Inject
++import io.element.android.libraries.pushproviders.api.BadgePushData
+ import io.element.android.libraries.pushproviders.api.PushData
+ 
+ @Inject
+@@ -22,4 +23,11 @@ class FirebasePushParser {
+         )
+         return pushDataFirebase.toPushData()
+     }
++
++    fun parseBadge(message: Map<String, String?>): BadgePushData? {
++        if (message["event_id"] != null || message["room_id"] != null) return null
++        val clientSecret = message["cs"] ?: return null
++        val unread = message["unread"]?.toIntOrNull() ?: return null
++        return BadgePushData(unread = unread, clientSecret = clientSecret)
++    }
+ }
+diff --git a/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/VectorFirebaseMessagingService.kt b/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/VectorFirebaseMessagingService.kt
+index cd6ad3c8b..3092868e9 100644
+--- a/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/VectorFirebaseMessagingService.kt
++++ b/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/VectorFirebaseMessagingService.kt
+@@ -56,7 +56,17 @@ class VectorFirebaseMessagingService : FirebaseMessagingService() {
+ 
+         coroutineScope.launch {
+             val pushData = pushParser.parse(message.data)
+-            if (pushData == null) {
++            val badgePushData = if (pushData == null) pushParser.parseBadge(message.data) else null
++            if (badgePushData != null) {
++                Timber.tag(loggerTag.value).d("Badge-only push received from Firebase")
++                pushHandler.handleBadge(
++                    badgePushData = badgePushData,
++                    providerInfo = FirebaseConfig.NAME,
++                )
++                if (isHighPriority) {
++                    fetchPushForegroundServiceManager.stop()
++                }
++            } else if (pushData == null) {
+                 Timber.tag(loggerTag.value).w("Invalid data received from Firebase")
+                 pushHandler.handleInvalid(
+                     providerInfo = FirebaseConfig.NAME,
+diff --git a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/PushDataUnifiedPush.kt b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/PushDataUnifiedPush.kt
+index cda789785..835ca34b2 100644
+--- a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/PushDataUnifiedPush.kt
++++ b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/PushDataUnifiedPush.kt
+@@ -10,6 +10,7 @@ package io.element.android.libraries.pushproviders.unifiedpush
+ 
+ import io.element.android.libraries.matrix.api.core.EventId
+ import io.element.android.libraries.matrix.api.core.RoomId
++import io.element.android.libraries.pushproviders.api.BadgePushData
+ import io.element.android.libraries.pushproviders.api.PushData
+ import kotlinx.serialization.SerialName
+ import kotlinx.serialization.Serializable
+@@ -48,6 +49,22 @@ data class PushDataUnifiedPushCounts(
+     @SerialName("unread") val unread: Int? = null
+ )
+ 
++/**
++ * Badge-only push, sent by Synapse when a read receipt changes the badge count:
++ * <pre>
++ * {"notification":{"counts":{"unread":2},"devices":[...],"id":"","sender":"","type":null}}
++ * </pre>
++ */
++fun PushDataUnifiedPush.toBadgePushData(clientSecret: String): BadgePushData? {
++    val notification = notification ?: return null
++    if (notification.eventId != null || notification.roomId != null) return null
++    val counts = notification.counts ?: return null
++    return BadgePushData(
++        unread = counts.unread,
++        clientSecret = clientSecret,
++    )
++}
++
+ fun PushDataUnifiedPush.toPushData(clientSecret: String): PushData? {
+     val safeEventId = notification?.eventId?.let(::EventId) ?: return null
+     val safeRoomId = notification.roomId?.let(::RoomId) ?: return null
+diff --git a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParser.kt b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParser.kt
+index 0cc9560c7..6b9daa764 100644
+--- a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParser.kt
++++ b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParser.kt
+@@ -11,6 +11,7 @@ package io.element.android.libraries.pushproviders.unifiedpush
+ import dev.zacsweers.metro.Inject
+ import io.element.android.libraries.androidutils.json.JsonProvider
+ import io.element.android.libraries.core.data.tryOrNull
++import io.element.android.libraries.pushproviders.api.BadgePushData
+ import io.element.android.libraries.pushproviders.api.PushData
+ 
+ @Inject
+@@ -20,4 +21,8 @@ class UnifiedPushParser(
+     fun parse(message: ByteArray, clientSecret: String): PushData? {
+         return tryOrNull { json().decodeFromString<PushDataUnifiedPush>(String(message)) }?.toPushData(clientSecret)
+     }
++
++    fun parseBadge(message: ByteArray, clientSecret: String): BadgePushData? {
++        return tryOrNull { json().decodeFromString<PushDataUnifiedPush>(String(message)) }?.toBadgePushData(clientSecret)
++    }
+ }
+diff --git a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/VectorUnifiedPushMessagingReceiver.kt b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/VectorUnifiedPushMessagingReceiver.kt
+index b1e9ba648..d461fc4c9 100644
+--- a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/VectorUnifiedPushMessagingReceiver.kt
++++ b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/VectorUnifiedPushMessagingReceiver.kt
+@@ -65,11 +65,20 @@ class VectorUnifiedPushMessagingReceiver : MessagingReceiver() {
+         coroutineScope.launch {
+             val pushData = pushParser.parse(message.content, instance)
+             if (pushData == null) {
+-                Timber.tag(loggerTag.value).w("Invalid data received from UnifiedPush")
+-                pushHandler.handleInvalid(
+-                    providerInfo = "${UnifiedPushConfig.NAME} - $instance",
+-                    data = String(message.content),
+-                )
++                val badgePushData = pushParser.parseBadge(message.content, instance)
++                if (badgePushData != null) {
++                    Timber.tag(loggerTag.value).d("Badge-only push received from UnifiedPush")
++                    pushHandler.handleBadge(
++                        badgePushData = badgePushData,
++                        providerInfo = "${UnifiedPushConfig.NAME} - $instance",
++                    )
++                } else {
++                    Timber.tag(loggerTag.value).w("Invalid data received from UnifiedPush")
++                    pushHandler.handleInvalid(
++                        providerInfo = "${UnifiedPushConfig.NAME} - $instance",
++                        data = String(message.content),
++                    )
++                }
+                 fetchPushForegroundServiceManager.stop()
+             } else {
+                 val handled = pushHandler.handle(
+diff --git a/libraries/pushproviders/unifiedpush/src/test/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParserTest.kt b/libraries/pushproviders/unifiedpush/src/test/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParserTest.kt
+index 4b057e9cb..c9933c2f8 100644
+--- a/libraries/pushproviders/unifiedpush/src/test/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParserTest.kt
++++ b/libraries/pushproviders/unifiedpush/src/test/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParserTest.kt
+@@ -12,6 +12,7 @@ import com.google.common.truth.Truth.assertThat
+ import io.element.android.libraries.androidutils.json.DefaultJsonProvider
+ import io.element.android.libraries.matrix.test.AN_EVENT_ID
+ import io.element.android.libraries.matrix.test.A_ROOM_ID
++import io.element.android.libraries.pushproviders.api.BadgePushData
+ import io.element.android.libraries.pushproviders.api.PushData
+ import io.element.android.tests.testutils.assertThrowsInDebug
+ import org.junit.Test
+@@ -74,7 +75,25 @@ class UnifiedPushParserTest {
+         }
+     }
+ 
++    @Test
++    fun `test badge-only push from Synapse`() {
++        val pushParser = createUnifiedPushParser()
++        assertThat(pushParser.parse(BADGE_PUSH_DATA.toByteArray(), aClientSecret)).isNull()
++        assertThat(pushParser.parseBadge(BADGE_PUSH_DATA.toByteArray(), aClientSecret))
++            .isEqualTo(BadgePushData(unread = 2, clientSecret = aClientSecret))
++    }
++
++    @Test
++    fun `test a push with an event is not a badge push`() {
++        val pushParser = createUnifiedPushParser()
++        assertThat(pushParser.parseBadge(UNIFIED_PUSH_DATA.toByteArray(), aClientSecret)).isNull()
++        assertThat(pushParser.parseBadge("{}".toByteArray(), aClientSecret)).isNull()
++    }
++
+     companion object {
++        // As sent by Synapse 1.166 after a read receipt (format event_id_only), devices trimmed
++        const val BADGE_PUSH_DATA =
++            "{\"notification\":{\"counts\":{\"unread\":2},\"devices\":[],\"id\":\"\",\"sender\":\"\",\"type\":null}}"
+         val UNIFIED_PUSH_DATA =
+             "{\"notification\":{\"event_id\":\"$AN_EVENT_ID\",\"room_id\":\"$A_ROOM_ID\",\"counts\":{\"unread\":1},\"prio\":\"high\"}}"
+     }
+-- 
+2.56.1
+

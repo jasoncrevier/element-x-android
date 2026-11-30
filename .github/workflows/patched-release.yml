@@ -1,0 +1,169 @@
+name: Patched release
+
+# Once a day, look for a new Element X release upstream. If there is one, apply the patches in
+# patches/ on top of it, build the F-Droid flavour, sign it with our own key and publish it
+# as a GitHub Release (which Obtainium picks up).
+
+on:
+  schedule:
+    - cron: "17 7 * * *" # 07:17 UTC daily
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag to build, e.g. v26.11.1 (empty = latest)"
+        required: false
+        default: ""
+      force:
+        description: "Rebuild even if a release for this tag already exists"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # create releases and commit LAST_BUILT
+
+concurrency:
+  group: patched-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/element-hq/element-x-android.git
+  KEY_ALIAS: element-x
+  GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 -XX:+UseG1GC -Dkotlin.daemon.jvm.options=-Xmx4g
+
+jobs:
+  check:
+    name: Find upstream release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      build: ${{ steps.find.outputs.build }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG:-}" ]; then
+            tag="$INPUT_TAG"
+          else
+            # Stable tags only (vYY.MM.N), newest by version order
+            tag=$(git ls-remote --tags --refs "$UPSTREAM" 'v*' \
+              | sed 's#.*refs/tags/##' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V | tail -n1)
+          fi
+          echo "Upstream tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "${FORCE:-false}" != "true" ] && gh release view "$tag-patched" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag-patched already exists, nothing to do."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build ${{ needs.check.outputs.tag }}-patched
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - name: Check out this branch (patches, workflow)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+
+      - name: Check out upstream ${{ env.TAG }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: element-hq/element-x-android
+          ref: refs/tags/${{ env.TAG }}
+          path: src
+          persist-credentials: false
+
+      - name: Apply patches
+        working-directory: src
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for p in ../ci/patches/*.patch; do
+            echo "::group::$p"
+            if ! git am --3way "$p"; then
+              git am --show-current-patch=diff || true
+              echo "::error::$p no longer applies to $TAG. Rebase badge-push-clearing onto $TAG, regenerate the patch and commit it here."
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+          git log --oneline -n 3
+
+      - name: Use JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Configure Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Run the patched push tests
+        working-directory: src
+        run: >
+          ./gradlew --stacktrace --no-daemon --no-configuration-cache
+          :libraries:pushproviders:unifiedpush:testDebugUnitTest
+          :libraries:push:impl:testDebugUnitTest
+
+      - name: Build F-Droid release APK
+        working-directory: src
+        run: ./gradlew --stacktrace --no-daemon --no-configuration-cache :app:assembleFdroidRelease
+
+      - name: Sign with our key
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # Upstream release builds are signed with the debug key; apksigner replaces that signature.
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)/apksigner
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          mkdir -p out
+          in=src/app/build/outputs/apk/fdroid/release/app-fdroid-arm64-v8a-release.apk
+          out="out/element-x-$TAG-patched-arm64-v8a.apk"
+          "$apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "$out" "$in"
+          rm -f "$RUNNER_TEMP/release.jks"
+          "$apksigner" verify --print-certs "$out" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          Element X [$TAG](https://github.com/element-hq/element-x-android/releases/tag/$TAG), F-Droid flavour,
+          with the patches from \`patches/\` applied:
+
+          $(cd src && git log --format='- %s' "$TAG"..HEAD)
+
+          Signed with this fork's own key, so it can't update an Element-signed install.
+          EOF
+          # A forced rebuild replaces the existing release
+          gh release delete "$TAG-patched" -R "$GITHUB_REPOSITORY" --cleanup-tag -y 2>/dev/null || true
+          gh release create "$TAG-patched" out/*.apk \
+            -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Element X $TAG (patched)" --notes-file notes.md
+
+      - name: Record the build (keeps the schedule alive)
+        working-directory: ci
+        run: |
+          # GitHub turns off scheduled workflows after 60 days without a commit, so record each build.
+          echo "$TAG" > LAST_BUILT
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add LAST_BUILT
+          git diff --cached --quiet || { git commit -m "Built $TAG-patched" && git push; }
