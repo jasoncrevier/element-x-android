@@ -25,3 +25,15 @@ data class PushData(
     val unread: Int?,
     val clientSecret: String,
 )
+
+/**
+ * A push without event, sent by the homeserver when only the badge count changed,
+ * for instance after the user read a room on another device.
+ *
+ * @property unread Number of unread rooms (or messages) for the account, if the homeserver sent it.
+ * @property clientSecret data used when the pusher was configured, to be able to determine the session.
+ */
+data class BadgePushData(
+    val unread: Int?,
+    val clientSecret: String,
+)

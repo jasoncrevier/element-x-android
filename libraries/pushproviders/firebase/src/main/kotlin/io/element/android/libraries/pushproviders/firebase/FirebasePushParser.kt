@@ -9,6 +9,7 @@
 package io.element.android.libraries.pushproviders.firebase
 
 import dev.zacsweers.metro.Inject
+import io.element.android.libraries.pushproviders.api.BadgePushData
 import io.element.android.libraries.pushproviders.api.PushData
 
 @Inject
@@ -21,5 +22,12 @@ class FirebasePushParser {
             clientSecret = message["cs"],
         )
         return pushDataFirebase.toPushData()
+    }
+
+    fun parseBadge(message: Map<String, String?>): BadgePushData? {
+        if (message["event_id"] != null || message["room_id"] != null) return null
+        val clientSecret = message["cs"] ?: return null
+        val unread = message["unread"]?.toIntOrNull() ?: return null
+        return BadgePushData(unread = unread, clientSecret = clientSecret)
     }
 }

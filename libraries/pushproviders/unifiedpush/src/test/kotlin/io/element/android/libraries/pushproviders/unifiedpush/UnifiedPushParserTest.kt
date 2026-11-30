@@ -12,6 +12,7 @@ import com.google.common.truth.Truth.assertThat
 import io.element.android.libraries.androidutils.json.DefaultJsonProvider
 import io.element.android.libraries.matrix.test.AN_EVENT_ID
 import io.element.android.libraries.matrix.test.A_ROOM_ID
+import io.element.android.libraries.pushproviders.api.BadgePushData
 import io.element.android.libraries.pushproviders.api.PushData
 import io.element.android.tests.testutils.assertThrowsInDebug
 import org.junit.Test
@@ -74,7 +75,25 @@ class UnifiedPushParserTest {
         }
     }
 
+    @Test
+    fun `test badge-only push from Synapse`() {
+        val pushParser = createUnifiedPushParser()
+        assertThat(pushParser.parse(BADGE_PUSH_DATA.toByteArray(), aClientSecret)).isNull()
+        assertThat(pushParser.parseBadge(BADGE_PUSH_DATA.toByteArray(), aClientSecret))
+            .isEqualTo(BadgePushData(unread = 2, clientSecret = aClientSecret))
+    }
+
+    @Test
+    fun `test a push with an event is not a badge push`() {
+        val pushParser = createUnifiedPushParser()
+        assertThat(pushParser.parseBadge(UNIFIED_PUSH_DATA.toByteArray(), aClientSecret)).isNull()
+        assertThat(pushParser.parseBadge("{}".toByteArray(), aClientSecret)).isNull()
+    }
+
     companion object {
+        // As sent by Synapse 1.166 after a read receipt (format event_id_only), devices trimmed
+        const val BADGE_PUSH_DATA =
+            "{\"notification\":{\"counts\":{\"unread\":2},\"devices\":[],\"id\":\"\",\"sender\":\"\",\"type\":null}}"
         val UNIFIED_PUSH_DATA =
             "{\"notification\":{\"event_id\":\"$AN_EVENT_ID\",\"room_id\":\"$A_ROOM_ID\",\"counts\":{\"unread\":1},\"prio\":\"high\"}}"
     }

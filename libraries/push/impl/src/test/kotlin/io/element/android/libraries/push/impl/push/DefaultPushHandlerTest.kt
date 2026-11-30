@@ -29,6 +29,7 @@ import io.element.android.libraries.push.impl.test.DefaultTestPush
 import io.element.android.libraries.push.impl.troubleshoot.DiagnosticPushHandler
 import io.element.android.libraries.push.impl.workmanager.FakeSyncPendingNotificationsRequestBuilder
 import io.element.android.libraries.push.impl.workmanager.SyncPendingNotificationsRequestBuilder
+import io.element.android.libraries.pushproviders.api.BadgePushData
 import io.element.android.libraries.pushproviders.api.PushData
 import io.element.android.libraries.pushstore.api.clientsecret.PushClientSecret
 import io.element.android.libraries.pushstore.test.userpushstore.FakeUserPushStore
@@ -214,6 +215,28 @@ class DefaultPushHandlerTest {
             .isCalledOnce()
     }
 
+    @Test
+    fun `when a badge push is received, read notifications are cleared for its session`() = runTest {
+        val clearResult = lambdaRecorder<SessionId, Int?, Unit> { _, _ -> }
+        val defaultPushHandler = createDefaultPushHandler(
+            incrementPushCounterResult = {},
+            pushClientSecret = FakePushClientSecret(getUserIdFromSecretResult = { A_USER_ID }),
+            clearReadNotificationsOnBadgePush = { sessionId, unread -> clearResult(sessionId, unread) },
+        )
+        defaultPushHandler.handleBadge(BadgePushData(unread = 2, clientSecret = A_SECRET), A_PUSHER_INFO)
+        clearResult.assertions().isCalledOnce().with(value(A_USER_ID), value(2))
+    }
+
+    @Test
+    fun `when a badge push has an unknown client secret, nothing is cleared`() = runTest {
+        val defaultPushHandler = createDefaultPushHandler(
+            incrementPushCounterResult = {},
+            pushClientSecret = FakePushClientSecret(getUserIdFromSecretResult = { null }),
+        )
+        // The default ClearReadNotificationsOnBadgePush fails the test if called.
+        defaultPushHandler.handleBadge(BadgePushData(unread = 0, clientSecret = A_SECRET), A_PUSHER_INFO)
+    }
+
     private fun TestScope.createDefaultPushHandler(
         incrementPushCounterResult: () -> Unit = { lambdaError() },
         userPushStore: FakeUserPushStore = FakeUserPushStore(),
@@ -229,6 +252,7 @@ class DefaultPushHandlerTest {
             start = {},
             stop = {},
         ),
+        clearReadNotificationsOnBadgePush: ClearReadNotificationsOnBadgePush = ClearReadNotificationsOnBadgePush { _, _ -> lambdaError() },
         dispatchers: CoroutineDispatchers = testCoroutineDispatchers(),
     ): DefaultPushHandler {
         return DefaultPushHandler(
@@ -250,6 +274,7 @@ class DefaultPushHandlerTest {
             syncPendingNotificationsRequestFactory = SyncPendingNotificationsRequestBuilder.Factory {
                 FakeSyncPendingNotificationsRequestBuilder()
             },
+            clearReadNotificationsOnBadgePush = clearReadNotificationsOnBadgePush,
             dispatchers = dispatchers,
         )
     }

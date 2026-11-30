@@ -23,6 +23,7 @@ import io.element.android.libraries.push.impl.notifications.NotificationResultPr
 import io.element.android.libraries.push.impl.test.DefaultTestPush
 import io.element.android.libraries.push.impl.troubleshoot.DiagnosticPushHandler
 import io.element.android.libraries.push.impl.workmanager.SyncPendingNotificationsRequestBuilder
+import io.element.android.libraries.pushproviders.api.BadgePushData
 import io.element.android.libraries.pushproviders.api.PushData
 import io.element.android.libraries.pushproviders.api.PushHandler
 import io.element.android.libraries.pushstore.api.UserPushStoreFactory
@@ -55,6 +56,7 @@ class DefaultPushHandler(
     private val systemClock: SystemClock,
     private val workManagerScheduler: WorkManagerScheduler,
     private val syncPendingNotificationsRequestFactory: SyncPendingNotificationsRequestBuilder.Factory,
+    private val clearReadNotificationsOnBadgePush: ClearReadNotificationsOnBadgePush,
     resultProcessor: NotificationResultProcessor,
     private val dispatchers: CoroutineDispatchers,
 ) : PushHandler {
@@ -97,6 +99,16 @@ class DefaultPushHandler(
     override suspend fun handleInvalid(providerInfo: String, data: String) = withContext(dispatchers.computation) {
         incrementPushDataStore.incrementPushCounter()
         pushHistoryService.onInvalidPushReceived(providerInfo, data)
+    }
+
+    override suspend fun handleBadge(badgePushData: BadgePushData, providerInfo: String) = withContext(dispatchers.computation) {
+        incrementPushDataStore.incrementPushCounter()
+        val sessionId = pushClientSecret.getUserIdFromSecret(badgePushData.clientSecret)
+        if (sessionId == null) {
+            Timber.tag(loggerTag.value).w("Badge push: unable to get userId from client secret ($providerInfo)")
+            return@withContext
+        }
+        clearReadNotificationsOnBadgePush(sessionId, badgePushData.unread)
     }
 
     /**

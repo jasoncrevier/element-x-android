@@ -10,6 +10,7 @@ package io.element.android.libraries.pushproviders.unifiedpush
 
 import io.element.android.libraries.matrix.api.core.EventId
 import io.element.android.libraries.matrix.api.core.RoomId
+import io.element.android.libraries.pushproviders.api.BadgePushData
 import io.element.android.libraries.pushproviders.api.PushData
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -47,6 +48,22 @@ data class PushDataUnifiedPushNotification(
 data class PushDataUnifiedPushCounts(
     @SerialName("unread") val unread: Int? = null
 )
+
+/**
+ * Badge-only push, sent by Synapse when a read receipt changes the badge count:
+ * <pre>
+ * {"notification":{"counts":{"unread":2},"devices":[...],"id":"","sender":"","type":null}}
+ * </pre>
+ */
+fun PushDataUnifiedPush.toBadgePushData(clientSecret: String): BadgePushData? {
+    val notification = notification ?: return null
+    if (notification.eventId != null || notification.roomId != null) return null
+    val counts = notification.counts ?: return null
+    return BadgePushData(
+        unread = counts.unread,
+        clientSecret = clientSecret,
+    )
+}
 
 fun PushDataUnifiedPush.toPushData(clientSecret: String): PushData? {
     val safeEventId = notification?.eventId?.let(::EventId) ?: return null

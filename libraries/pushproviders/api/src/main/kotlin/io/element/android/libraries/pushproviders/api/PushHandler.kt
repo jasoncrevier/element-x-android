@@ -34,4 +34,16 @@ interface PushHandler {
         providerInfo: String,
         data: String,
     )
+
+    /**
+     * Handle a push which only carries the badge count (no event), for instance sent after a read receipt from another device.
+     * Used to remove the notifications of the rooms which are now read.
+     *
+     * @param badgePushData the counts and the client secret of the push.
+     * @param providerInfo an identifier of the provider that sent the push, for logging and debugging purposes.
+     */
+    suspend fun handleBadge(
+        badgePushData: BadgePushData,
+        providerInfo: String,
+    )
 }

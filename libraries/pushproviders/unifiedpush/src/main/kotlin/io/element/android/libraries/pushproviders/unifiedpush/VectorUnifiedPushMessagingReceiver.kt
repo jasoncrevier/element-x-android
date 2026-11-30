@@ -65,11 +65,20 @@ class VectorUnifiedPushMessagingReceiver : MessagingReceiver() {
         coroutineScope.launch {
             val pushData = pushParser.parse(message.content, instance)
             if (pushData == null) {
-                Timber.tag(loggerTag.value).w("Invalid data received from UnifiedPush")
-                pushHandler.handleInvalid(
-                    providerInfo = "${UnifiedPushConfig.NAME} - $instance",
-                    data = String(message.content),
-                )
+                val badgePushData = pushParser.parseBadge(message.content, instance)
+                if (badgePushData != null) {
+                    Timber.tag(loggerTag.value).d("Badge-only push received from UnifiedPush")
+                    pushHandler.handleBadge(
+                        badgePushData = badgePushData,
+                        providerInfo = "${UnifiedPushConfig.NAME} - $instance",
+                    )
+                } else {
+                    Timber.tag(loggerTag.value).w("Invalid data received from UnifiedPush")
+                    pushHandler.handleInvalid(
+                        providerInfo = "${UnifiedPushConfig.NAME} - $instance",
+                        data = String(message.content),
+                    )
+                }
                 fetchPushForegroundServiceManager.stop()
             } else {
                 val handled = pushHandler.handle(
