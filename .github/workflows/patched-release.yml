@@ -123,13 +123,13 @@ jobs:
       - name: Run the patched push tests
         working-directory: src
         run: >
-          ./gradlew --stacktrace --no-daemon --no-configuration-cache
+          ./gradlew --stacktrace --no-daemon
           :libraries:pushproviders:unifiedpush:testDebugUnitTest
           :libraries:push:impl:testDebugUnitTest
 
       - name: Build F-Droid release APK
         working-directory: src
-        run: ./gradlew --stacktrace --no-daemon --no-configuration-cache :app:assembleFdroidRelease
+        run: ./gradlew --stacktrace --no-daemon :app:assembleFdroidRelease
 
       - name: Sign with our key
         env:
