@@ -1,4 +1,4 @@
-From 56a8c882f10190924b1449b042615a2f35f4f19c Mon Sep 17 00:00:00 2001
+From 7e9c373561ee45131b2aed91a42fc0b88d43acbd Mon Sep 17 00:00:00 2001
 From: Jason Crevier <jason@jasoncrevier.com>
 Date: Mon, 30 Nov 2026 15:00:05 -0500
 Subject: [PATCH] Clear notifications of rooms read elsewhere on badge-only
@@ -24,7 +24,7 @@ Subject: [PATCH] Clear notifications of rooms read elsewhere on badge-only
 
 diff --git a/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/ClearReadNotificationsOnBadgePush.kt b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/ClearReadNotificationsOnBadgePush.kt
 new file mode 100644
-index 000000000..fe71f54c7
+index 00000000..fe71f54c
 --- /dev/null
 +++ b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/ClearReadNotificationsOnBadgePush.kt
 @@ -0,0 +1,21 @@
@@ -51,7 +51,7 @@ index 000000000..fe71f54c7
 +}
 diff --git a/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultClearReadNotificationsOnBadgePush.kt b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultClearReadNotificationsOnBadgePush.kt
 new file mode 100644
-index 000000000..9ecc47eec
+index 00000000..9ecc47ee
 --- /dev/null
 +++ b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultClearReadNotificationsOnBadgePush.kt
 @@ -0,0 +1,117 @@
@@ -173,7 +173,7 @@ index 000000000..9ecc47eec
 +    private fun RoomInfo.isRead() = numUnreadNotifications == 0L && numUnreadMessages == 0L && numUnreadMentions == 0L
 +}
 diff --git a/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandler.kt b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandler.kt
-index 0b1312010..bd353456f 100644
+index 0b131201..bd353456 100644
 --- a/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandler.kt
 +++ b/libraries/push/impl/src/main/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandler.kt
 @@ -23,6 +23,7 @@ import io.element.android.libraries.push.impl.notifications.NotificationResultPr
@@ -210,7 +210,7 @@ index 0b1312010..bd353456f 100644
       * Internal receive method.
       *
 diff --git a/libraries/push/impl/src/test/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandlerTest.kt b/libraries/push/impl/src/test/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandlerTest.kt
-index 68fc55909..c891a50bc 100644
+index 68fc5590..c891a50b 100644
 --- a/libraries/push/impl/src/test/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandlerTest.kt
 +++ b/libraries/push/impl/src/test/kotlin/io/element/android/libraries/push/impl/push/DefaultPushHandlerTest.kt
 @@ -29,6 +29,7 @@ import io.element.android.libraries.push.impl.test.DefaultTestPush
@@ -267,7 +267,7 @@ index 68fc55909..c891a50bc 100644
          )
      }
 diff --git a/libraries/push/test/src/main/kotlin/io/element/android/libraries/push/test/test/FakePushHandler.kt b/libraries/push/test/src/main/kotlin/io/element/android/libraries/push/test/test/FakePushHandler.kt
-index 27f1af5ba..031f8dbf8 100644
+index 27f1af5b..031f8dbf 100644
 --- a/libraries/push/test/src/main/kotlin/io/element/android/libraries/push/test/test/FakePushHandler.kt
 +++ b/libraries/push/test/src/main/kotlin/io/element/android/libraries/push/test/test/FakePushHandler.kt
 @@ -8,6 +8,7 @@
@@ -296,7 +296,7 @@ index 27f1af5ba..031f8dbf8 100644
 +    }
  }
 diff --git a/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushData.kt b/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushData.kt
-index b8fb5378b..a86327d10 100644
+index b8fb5378..a86327d1 100644
 --- a/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushData.kt
 +++ b/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushData.kt
 @@ -25,3 +25,15 @@ data class PushData(
@@ -316,7 +316,7 @@ index b8fb5378b..a86327d10 100644
 +    val clientSecret: String,
 +)
 diff --git a/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushHandler.kt b/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushHandler.kt
-index 1e5357571..cd0df081d 100644
+index 1e535757..cd0df081 100644
 --- a/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushHandler.kt
 +++ b/libraries/pushproviders/api/src/main/kotlin/io/element/android/libraries/pushproviders/api/PushHandler.kt
 @@ -34,4 +34,16 @@ interface PushHandler {
@@ -337,7 +337,7 @@ index 1e5357571..cd0df081d 100644
 +    )
  }
 diff --git a/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/FirebasePushParser.kt b/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/FirebasePushParser.kt
-index a5b9bbcd2..5636239e8 100644
+index a5b9bbcd..5636239e 100644
 --- a/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/FirebasePushParser.kt
 +++ b/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/FirebasePushParser.kt
 @@ -9,6 +9,7 @@
@@ -361,7 +361,7 @@ index a5b9bbcd2..5636239e8 100644
 +    }
  }
 diff --git a/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/VectorFirebaseMessagingService.kt b/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/VectorFirebaseMessagingService.kt
-index cd6ad3c8b..3092868e9 100644
+index cd6ad3c8..3092868e 100644
 --- a/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/VectorFirebaseMessagingService.kt
 +++ b/libraries/pushproviders/firebase/src/main/kotlin/io/element/android/libraries/pushproviders/firebase/VectorFirebaseMessagingService.kt
 @@ -56,7 +56,17 @@ class VectorFirebaseMessagingService : FirebaseMessagingService() {
@@ -384,7 +384,7 @@ index cd6ad3c8b..3092868e9 100644
                  pushHandler.handleInvalid(
                      providerInfo = FirebaseConfig.NAME,
 diff --git a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/PushDataUnifiedPush.kt b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/PushDataUnifiedPush.kt
-index cda789785..835ca34b2 100644
+index cda78978..835ca34b 100644
 --- a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/PushDataUnifiedPush.kt
 +++ b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/PushDataUnifiedPush.kt
 @@ -10,6 +10,7 @@ package io.element.android.libraries.pushproviders.unifiedpush
@@ -419,7 +419,7 @@ index cda789785..835ca34b2 100644
      val safeEventId = notification?.eventId?.let(::EventId) ?: return null
      val safeRoomId = notification.roomId?.let(::RoomId) ?: return null
 diff --git a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParser.kt b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParser.kt
-index 0cc9560c7..6b9daa764 100644
+index 0cc9560c..6b9daa76 100644
 --- a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParser.kt
 +++ b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParser.kt
 @@ -11,6 +11,7 @@ package io.element.android.libraries.pushproviders.unifiedpush
@@ -440,7 +440,7 @@ index 0cc9560c7..6b9daa764 100644
 +    }
  }
 diff --git a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/VectorUnifiedPushMessagingReceiver.kt b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/VectorUnifiedPushMessagingReceiver.kt
-index b1e9ba648..d461fc4c9 100644
+index b1e9ba64..d461fc4c 100644
 --- a/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/VectorUnifiedPushMessagingReceiver.kt
 +++ b/libraries/pushproviders/unifiedpush/src/main/kotlin/io/element/android/libraries/pushproviders/unifiedpush/VectorUnifiedPushMessagingReceiver.kt
 @@ -65,11 +65,20 @@ class VectorUnifiedPushMessagingReceiver : MessagingReceiver() {
@@ -470,7 +470,7 @@ index b1e9ba648..d461fc4c9 100644
              } else {
                  val handled = pushHandler.handle(
 diff --git a/libraries/pushproviders/unifiedpush/src/test/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParserTest.kt b/libraries/pushproviders/unifiedpush/src/test/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParserTest.kt
-index 4b057e9cb..c9933c2f8 100644
+index 74a5f825..68f19188 100644
 --- a/libraries/pushproviders/unifiedpush/src/test/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParserTest.kt
 +++ b/libraries/pushproviders/unifiedpush/src/test/kotlin/io/element/android/libraries/pushproviders/unifiedpush/UnifiedPushParserTest.kt
 @@ -12,6 +12,7 @@ import com.google.common.truth.Truth.assertThat
@@ -503,10 +503,10 @@ index 4b057e9cb..c9933c2f8 100644
      companion object {
 +        // As sent by Synapse 1.166 after a read receipt (format event_id_only), devices trimmed
 +        const val BADGE_PUSH_DATA =
-+            "{\"notification\":{\"counts\":{\"unread\":2},\"devices\":[],\"id\":\"\",\"sender\":\"\",\"type\":null}}"
++            """{"notification":{"counts":{"unread":2},"devices":[],"id":"","sender":"","type":null}}"""
          val UNIFIED_PUSH_DATA =
-             "{\"notification\":{\"event_id\":\"$AN_EVENT_ID\",\"room_id\":\"$A_ROOM_ID\",\"counts\":{\"unread\":1},\"prio\":\"high\"}}"
+             """{"notification":{"event_id":"$AN_EVENT_ID","room_id":"$A_ROOM_ID","counts":{"unread":1},"prio":"high"}}"""
      }
 -- 
-2.56.1
+2.43.0
 
